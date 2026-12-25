@@ -22,7 +22,7 @@ import {
 const blankWork = () => ({
   clientId: '', workTypeId: '', entryDate: todayStr(),
   applicationNumber: '', dob: '', webNumber: '', pinNumber: '',
-  status: 'Pending', totalAmount: '', advance: '', method: 'Cash', notes: '', extra: {},
+  status: 'Not Started', totalAmount: '', advance: '', method: 'Cash', notes: '', extra: {},
 })
 
 const blankPay = () => ({
@@ -513,7 +513,7 @@ export default function Works() {
       dob: r.dob || '',
       webNumber: r.webNumber || '',
       pinNumber: r.pinNumber || '',
-      status: r.status || 'Pending',
+      status: r.status || 'Not Started',
       totalAmount: String(r.totalAmount ?? ''),
       advance: '',
       method: 'Cash',
@@ -850,7 +850,7 @@ export default function Works() {
           <select value={fPay} onChange={(e) => setFPay(e.target.value)} className={inputCls}>
             <option value="">All payments</option>
             <option>Paid</option>
-            <option>Partial</option>
+            <option>Balance</option>
             <option>Unpaid</option>
           </select>
           <input type="date" value={fFrom} onChange={(e) => setFFrom(e.target.value)} className={inputCls} title="From date" />
@@ -867,7 +867,7 @@ export default function Works() {
         </div>
         <p className="text-xs text-slate-500">
           {filtered.length} works · Total {money(totals.total)} · Received{' '}
-          <span className="text-green-600 font-medium">{money(totals.paid)}</span> · Pending{' '}
+          <span className="text-green-600 font-medium">{money(totals.paid)}</span> · Not Started{' '}
           <span className="text-red-600 font-medium">{money(totals.balance)}</span>
         </p>
       </div>
@@ -908,7 +908,7 @@ export default function Works() {
                   </td>
                   <td className="px-3">
                     <select
-                      value={r.status || 'Pending'}
+                      value={r.status || 'Not Started'}
                       onChange={(e) => changeStatus(r, e.target.value)}
                       className={`rounded-full px-2 py-1 text-xs font-medium outline-none cursor-pointer ${STATUS_STYLE[r.status] || STATUS_STYLE.Pending}`}
                     >
@@ -1267,6 +1267,9 @@ export default function Works() {
               <select value={payForm.method} onChange={(e) => setP('method', e.target.value)} className={inputCls}>
                 {METHODS.map((m) => <option key={m}>{m}</option>)}
               </select>
+
+
+              
             </Field>
           </div>
 
