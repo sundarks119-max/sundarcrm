@@ -39,13 +39,19 @@ export const cleanMobile = (v) => {
 export const inputCls =
   'w-full border border-slate-300 rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-500 bg-white'
 
-export const STATUSES = ['Pending', 'Processing', 'Completed', 'Rejected']
-export const METHODS = ['Cash', 'UPI', 'Bank Transfer', 'Card', 'Cheque', 'Other']
+export const STATUSES = ['Not Started', 'Processing', 'Completed', 'Printed', 'Dispatched', 'Rejected']
+export const METHODS = ['Cash', 'UPI']
+
+// Old records saved as "Pending" are shown as "Not Started"
+export const normStatus = (s) => (!s || s === 'Pending' ? 'Not Started' : s)
 
 export const STATUS_STYLE = {
+  'Not Started': 'bg-amber-100 text-amber-700',
   Pending: 'bg-amber-100 text-amber-700',
   Processing: 'bg-blue-100 text-blue-700',
   Completed: 'bg-green-100 text-green-700',
+  Printed: 'bg-violet-100 text-violet-700',
+  Dispatched: 'bg-teal-100 text-teal-700',
   Rejected: 'bg-red-100 text-red-700',
 }
 

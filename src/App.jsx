@@ -11,6 +11,7 @@ import Clients from './pages/Clients'
 import Works from './pages/Works'
 import Reports from './pages/Reports'
 import Notes from './pages/Notes'
+import Footer from './components/Footer'
 
 // True only if the logged-in user is the owner
 const isOwner = (user) =>
@@ -24,7 +25,9 @@ function Layout({ user }) {
     <div className="min-h-screen">
       <Sidebar email={user.email} />
       <main className="md:ml-64 p-4 md:p-8 pb-24 md:pb-8">
+        <img src="/logo.png" alt="RTO CRM Logo" className="h-10 w-auto mb-6" />
         <Outlet />
+        <Footer />
       </main>
     </div>
   )

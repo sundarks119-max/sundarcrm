@@ -1,37 +1,42 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  addDoc, collection, deleteDoc, doc, onSnapshot, query,
-  serverTimestamp, updateDoc, where,
+  addDoc, collection, deleteDoc, doc, onSnapshot,
+  serverTimestamp, updateDoc,
 } from 'firebase/firestore'
-import { addDays, format, parseISO, subDays } from 'date-fns'
+import { format, startOfMonth, subDays } from 'date-fns'
 import toast from 'react-hot-toast'
-import { ChevronLeft, ChevronRight, Pencil, Trash2, Plus, X } from 'lucide-react'
+import { Pencil, Trash2, Plus, X } from 'lucide-react'
 import { db } from '../firebase'
 import { Spinner, ErrorBox, Field } from '../components/Ui'
 import { money, round2, todayStr, toMs, fmtDate, inputCls } from '../utils'
 
-const blank = { name: '', work: '', amount: '', note: '' }
+const ymd = (d) => format(d, 'yyyy-MM-dd')
+
+const blankForm = () => ({
+  date: todayStr(), name: '', work: '', amount: '', note: '',
+})
 
 export default function Notes() {
-  const [date, setDate] = useState(todayStr)
-  const [dayNotes, setDayNotes] = useState([])
-  const [recent, setRecent] = useState([])
+  const [allNotes, setAllNotes] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
-  const [form, setForm] = useState(blank)
+  // Filter: empty From and To means "All"
+  const [from, setFrom] = useState('')
+  const [to, setTo] = useState('')
+
+  const [form, setForm] = useState(blankForm)
   const [errors, setErrors] = useState({})
   const [editId, setEditId] = useState(null)
   const [saving, setSaving] = useState(false)
   const nameRef = useRef(null)
 
-  // Notes of the selected day only
+  // Load all notes (text only, very small data)
   useEffect(() => {
-    setLoading(true)
     const unsub = onSnapshot(
-      query(collection(db, 'quickNotes'), where('date', '==', date)),
+      collection(db, 'quickNotes'),
       (snap) => {
-        setDayNotes(snap.docs.map((d) => ({ id: d.id, ...d.data() })))
+        setAllNotes(snap.docs.map((d) => ({ id: d.id, ...d.data() })))
         setLoading(false)
       },
       (err) => {
@@ -45,43 +50,76 @@ export default function Notes() {
       }
     )
     return unsub
-  }, [date])
-
-  // Last 14 days (for the daily totals list)
-  useEffect(() => {
-    const from = format(subDays(new Date(), 13), 'yyyy-MM-dd')
-    return onSnapshot(
-      query(collection(db, 'quickNotes'), where('date', '>=', from)),
-      (snap) => setRecent(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
-      (err) => console.error(err)
-    )
   }, [])
 
-  const notes = useMemo(
-    () => [...dayNotes].sort((a, b) => toMs(a.createdAt) - toMs(b.createdAt)),
-    [dayNotes]
-  )
-  const dayTotal = useMemo(
-    () => notes.reduce((s, n) => s + Number(n.amount || 0), 0),
-    [notes]
+  // Notes inside the selected date range
+  const filtered = useMemo(
+    () =>
+      allNotes.filter((n) => {
+        if (from && (n.date || '') < from) return false
+        if (to && (n.date || '') > to) return false
+        return true
+      }),
+    [allNotes, from, to]
   )
 
-  const days = useMemo(() => {
+  // Group by date: newest day first, oldest entry first inside a day
+  const groups = useMemo(() => {
     const m = {}
-    recent.forEach((n) => {
+    filtered.forEach((n) => {
+      if (!m[n.date]) m[n.date] = { date: n.date, items: [], total: 0 }
+      m[n.date].items.push(n)
+      m[n.date].total += Number(n.amount || 0)
+    })
+    return Object.values(m)
+      .sort((a, b) => (b.date || '').localeCompare(a.date || ''))
+      .map((g) => ({
+        ...g,
+        items: g.items.sort((a, b) => toMs(a.createdAt) - toMs(b.createdAt)),
+      }))
+  }, [filtered])
+
+  const rangeTotal = useMemo(
+    () => filtered.reduce((s, n) => s + Number(n.amount || 0), 0),
+    [filtered]
+  )
+
+  // Last 14 days list (always from all notes)
+  const recentDays = useMemo(() => {
+    const start = ymd(subDays(new Date(), 13))
+    const m = {}
+    allNotes.forEach((n) => {
+      if ((n.date || '') < start) return
       if (!m[n.date]) m[n.date] = { date: n.date, count: 0, total: 0 }
       m[n.date].count += 1
       m[n.date].total += Number(n.amount || 0)
     })
     return Object.values(m).sort((a, b) => b.date.localeCompare(a.date))
-  }, [recent])
+  }, [allNotes])
+
+  const today = todayStr()
+  const yesterday = ymd(subDays(new Date(), 1))
+  const presets = [
+    { label: 'All', f: '', t: '' },
+    { label: 'Today', f: today, t: today },
+    { label: 'Yesterday', f: yesterday, t: yesterday },
+    { label: 'Last 7 days', f: ymd(subDays(new Date(), 6)), t: today },
+    { label: 'This month', f: ymd(startOfMonth(new Date())), t: today },
+  ]
+  const isAll = !from && !to
+
+  const rangeLabel = () => {
+    if (isAll) return 'All notes'
+    if (from && to && from === to) return from === today ? 'Today' : fmtDate(from)
+    if (from && to) return `${fmtDate(from)} to ${fmtDate(to)}`
+    if (from) return `From ${fmtDate(from)}`
+    return `Up to ${fmtDate(to)}`
+  }
 
   const setF = (k, v) => setForm((p) => ({ ...p, [k]: v }))
-  const shift = (n) => setDate(format(addDays(parseISO(date), n), 'yyyy-MM-dd'))
-  const isToday = date === todayStr()
 
   const resetForm = () => {
-    setForm(blank)
+    setForm(blankForm())
     setErrors({})
     setEditId(null)
   }
@@ -89,6 +127,7 @@ export default function Notes() {
   const startEdit = (n) => {
     setEditId(n.id)
     setForm({
+      date: n.date || todayStr(),
       name: n.name || '',
       work: n.work || '',
       amount: n.amount ? String(n.amount) : '',
@@ -103,12 +142,14 @@ export default function Notes() {
     e.preventDefault()
     const errs = {}
     const amount = form.amount === '' ? 0 : parseFloat(form.amount)
+    if (!form.date) errs.date = 'Select the date.'
     if (!form.name.trim() && !form.work.trim()) errs.name = 'Write a name or the work.'
     if (isNaN(amount) || amount < 0) errs.amount = 'Enter a valid amount.'
     setErrors(errs)
     if (Object.keys(errs).length) return
 
     const payload = {
+      date: form.date,
       name: form.name.trim(),
       work: form.work.trim(),
       amount: round2(amount),
@@ -123,15 +164,17 @@ export default function Notes() {
           updatedAt: serverTimestamp(),
         })
         toast.success('Note updated')
+        resetForm()
       } else {
         await addDoc(collection(db, 'quickNotes'), {
           ...payload,
-          date,
           createdAt: serverTimestamp(),
         })
         toast.success('Note added')
+        // Keep the same date for fast entry of the next note
+        setForm({ ...blankForm(), date: form.date })
+        setErrors({})
       }
-      resetForm()
       nameRef.current?.focus()
     } catch (err) {
       console.error(err)
@@ -154,45 +197,65 @@ export default function Notes() {
   }
 
   if (error) return <ErrorBox message={error} />
+  if (loading) return <Spinner />
+
+  const presetBtn = (active) =>
+    `rounded-lg px-3 py-1.5 text-xs border ${
+      active
+        ? 'bg-blue-600 text-white border-blue-600'
+        : 'border-slate-300 hover:bg-slate-50 text-slate-700'
+    }`
 
   return (
     <div className="space-y-5 max-w-5xl">
       <div>
         <h1 className="text-2xl font-bold">Daily Notes</h1>
         <p className="text-sm text-slate-500">
-          Quick register for the day. The total counts only the selected day.
+          Quick register. The total counts only the notes shown by the filter.
         </p>
       </div>
 
-      {/* Day selector and total */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-2">
-          <button onClick={() => shift(-1)} className="border border-slate-300 rounded-lg p-2 hover:bg-slate-50">
-            <ChevronLeft size={18} />
-          </button>
-          <input
-            type="date"
-            value={date}
-            onChange={(e) => e.target.value && setDate(e.target.value)}
-            className={inputCls + ' w-44'}
-          />
-          <button onClick={() => shift(1)} className="border border-slate-300 rounded-lg p-2 hover:bg-slate-50">
-            <ChevronRight size={18} />
-          </button>
-          {!isToday && (
+      {/* Filter and total */}
+      <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-4">
+        <div className="flex flex-wrap gap-2">
+          {presets.map((p) => (
             <button
-              onClick={() => setDate(todayStr())}
-              className="text-sm text-blue-600 hover:underline px-2"
+              key={p.label}
+              onClick={() => { setFrom(p.f); setTo(p.t) }}
+              className={presetBtn(from === p.f && to === p.t)}
             >
-              Today
+              {p.label}
             </button>
-          )}
+          ))}
         </div>
-        <div className="text-right">
-          <p className="text-xs text-slate-500">
-            {isToday ? "Today's total" : `Total for ${fmtDate(date)}`}
-          </p>
-          <p className="text-2xl font-bold text-green-600">{money(dayTotal)}</p>
+
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div className="grid grid-cols-2 gap-3 w-full sm:w-auto">
+            <Field label="From date">
+              <input
+                type="date"
+                value={from}
+                max={to || undefined}
+                onChange={(e) => setFrom(e.target.value)}
+                className={inputCls}
+              />
+            </Field>
+            <Field label="To date">
+              <input
+                type="date"
+                value={to}
+                min={from || undefined}
+                onChange={(e) => setTo(e.target.value)}
+                className={inputCls}
+              />
+            </Field>
+          </div>
+          <div className="text-right">
+            <p className="text-xs text-slate-500">
+              {rangeLabel()} · {filtered.length} {filtered.length === 1 ? 'note' : 'notes'}
+            </p>
+            <p className="text-2xl font-bold text-green-600">{money(rangeTotal)}</p>
+          </div>
         </div>
       </div>
 
@@ -213,6 +276,14 @@ export default function Notes() {
               )}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Field label="Date" error={errors.date}>
+                <input
+                  type="date"
+                  value={form.date}
+                  onChange={(e) => setF('date', e.target.value)}
+                  className={inputCls}
+                />
+              </Field>
               <Field label="Name" error={errors.name}>
                 <input
                   ref={nameRef}
@@ -239,14 +310,16 @@ export default function Notes() {
                   className={inputCls}
                 />
               </Field>
-              <Field label="Note">
-                <input
-                  value={form.note}
-                  onChange={(e) => setF('note', e.target.value)}
-                  placeholder="Any small detail"
-                  className={inputCls}
-                />
-              </Field>
+              <div className="sm:col-span-2">
+                <Field label="Note">
+                  <input
+                    value={form.note}
+                    onChange={(e) => setF('note', e.target.value)}
+                    placeholder="Any small detail"
+                    className={inputCls}
+                  />
+                </Field>
+              </div>
             </div>
             <button
               type="submit"
@@ -257,57 +330,66 @@ export default function Notes() {
             </button>
           </form>
 
-          {/* Notes of the day */}
-          <div className="bg-white border border-slate-200 rounded-xl p-4">
-            <h2 className="font-semibold mb-3">
-              Notes for {fmtDate(date)} ({notes.length})
-            </h2>
-            {loading ? (
-              <Spinner />
-            ) : notes.length === 0 ? (
+          {/* Notes grouped by date */}
+          {groups.length === 0 ? (
+            <div className="bg-white border border-slate-200 rounded-xl p-4">
               <p className="text-sm text-slate-400 text-center py-8">
-                No notes for this day yet.
+                {allNotes.length === 0
+                  ? 'No notes yet. Add your first note above.'
+                  : 'No notes in this date range.'}
               </p>
-            ) : (
-              <ul className="divide-y divide-slate-100">
-                {notes.map((n) => (
-                  <li key={n.id} className="py-3 flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="font-medium text-sm">
-                        {n.name || '-'}
-                        {n.work && <span className="text-slate-500 font-normal"> · {n.work}</span>}
-                      </p>
-                      {n.note && <p className="text-xs text-slate-400 mt-0.5 break-words">{n.note}</p>}
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span className="font-semibold text-sm">{money(n.amount)}</span>
-                      <button onClick={() => startEdit(n)} className="p-1.5 text-slate-400 hover:text-blue-600">
-                        <Pencil size={15} />
-                      </button>
-                      <button onClick={() => remove(n)} className="p-1.5 text-slate-400 hover:text-red-600">
-                        <Trash2 size={15} />
-                      </button>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
+            </div>
+          ) : (
+            groups.map((g) => (
+              <div key={g.date} className="bg-white border border-slate-200 rounded-xl p-4">
+                <div className="flex items-center justify-between mb-2">
+                  <h2 className="font-semibold">
+                    {fmtDate(g.date)}
+                    {g.date === today && <span className="ml-2 text-xs text-blue-600 font-medium">Today</span>}
+                    <span className="text-xs text-slate-400 font-normal"> · {g.items.length}</span>
+                  </h2>
+                  <span className="font-bold text-green-600">{money(g.total)}</span>
+                </div>
+                <ul className="divide-y divide-slate-100">
+                  {g.items.map((n) => (
+                    <li key={n.id} className="py-3 flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="font-medium text-sm">
+                          {n.name || '-'}
+                          {n.work && <span className="text-slate-500 font-normal"> · {n.work}</span>}
+                        </p>
+                        {n.note && <p className="text-xs text-slate-400 mt-0.5 break-words">{n.note}</p>}
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="font-semibold text-sm">{money(n.amount)}</span>
+                        <button onClick={() => startEdit(n)} className="p-1.5 text-slate-400 hover:text-blue-600">
+                          <Pencil size={15} />
+                        </button>
+                        <button onClick={() => remove(n)} className="p-1.5 text-slate-400 hover:text-red-600">
+                          <Trash2 size={15} />
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))
+          )}
         </div>
 
         {/* Last 14 days */}
         <div className="bg-white border border-slate-200 rounded-xl p-4 h-fit">
           <h2 className="font-semibold mb-3">Last 14 days</h2>
-          {days.length === 0 ? (
+          {recentDays.length === 0 ? (
             <p className="text-sm text-slate-400 text-center py-6">Nothing yet.</p>
           ) : (
             <ul className="space-y-1">
-              {days.map((d) => (
+              {recentDays.map((d) => (
                 <li key={d.date}>
                   <button
-                    onClick={() => setDate(d.date)}
+                    onClick={() => { setFrom(d.date); setTo(d.date) }}
                     className={`w-full flex items-center justify-between rounded-lg px-3 py-2 text-sm hover:bg-slate-50 ${
-                      d.date === date ? 'bg-blue-50' : ''
+                      from === d.date && to === d.date ? 'bg-blue-50' : ''
                     }`}
                   >
                     <span>

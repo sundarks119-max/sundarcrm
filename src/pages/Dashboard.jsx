@@ -135,7 +135,7 @@ export default function Dashboard() {
       .sort((a, b) => b.amount - a.amount)
       .slice(0, 5)
 
-    const pending = applications.filter((a) => a.status === 'Pending').length
+    const pending = applications.filter((a) => a.status === 'Not Started' || a.status === 'Pending').length
     const processing = applications.filter((a) => a.status === 'Processing').length
     const completed = applications.filter((a) => a.status === 'Completed').length
 

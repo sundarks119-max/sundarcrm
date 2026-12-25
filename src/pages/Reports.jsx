@@ -40,6 +40,9 @@ const Empty = ({ text }) => (
   <p className="text-sm text-slate-400 text-center py-6">{text}</p>
 )
 
+/* ---------------- Funny animated credit ---------------- */
+
+
 export default function Reports() {
   const { data, loading, error } = useLive([
     'clients', 'applications', 'transactions', 'expenses',
@@ -65,6 +68,9 @@ export default function Reports() {
     clients.forEach((c) => { clientById[c.id] = c })
     const paid = paidMap(transactions)
 
+    // Profit is counted on the work entry date. Rejected works give no profit.
+    const profitOf = (a) => (a.status === 'Rejected' ? 0 : Number(a.profit || 0))
+
     // ----- Transactions in the selected range -----
     const tx = transactions
       .filter((t) => inRange(t.date))
@@ -75,11 +81,11 @@ export default function Reports() {
     const days = {}
     const byType = {}
     const dayRow = (d) => {
-      if (!days[d]) days[d] = { date: d, payments: 0, refunds: 0, expenses: 0 }
+      if (!days[d]) days[d] = { date: d, payments: 0, refunds: 0, profit: 0, expenses: 0 }
       return days[d]
     }
     const typeRow = (name) => {
-      if (!byType[name]) byType[name] = { name, works: 0, billed: 0, collected: 0 }
+      if (!byType[name]) byType[name] = { name, works: 0, billed: 0, collected: 0, profit: 0 }
       return byType[name]
     }
 
@@ -95,7 +101,21 @@ export default function Reports() {
       typeRow(appById[t.applicationId]?.workTypeName || 'Unknown').collected += netAmount(t)
     })
 
-    // ----- Expenses in the selected range -----
+    // ----- Works entered in range: profit -----
+    let workProfit = 0
+    applications
+      .filter((a) => inRange(a.entryDate))
+      .forEach((a) => {
+        const p = profitOf(a)
+        workProfit += p
+        dayRow(a.entryDate).profit += p
+        const r = typeRow(a.workTypeName || 'Unknown')
+        r.works += 1
+        r.billed += Number(a.totalAmount || 0)
+        r.profit += p
+      })
+
+    // ----- Expenses in range -----
     const exp = expenses
       .filter((e) => inRange(e.date))
       .sort((a, b) => (b.date || '').localeCompare(a.date || ''))
@@ -106,19 +126,13 @@ export default function Reports() {
       dayRow(e.date).expenses += amt
     })
 
-    // ----- Work-wise (works entered in range) -----
-    applications
-      .filter((a) => inRange(a.entryDate))
-      .forEach((a) => {
-        const r = typeRow(a.workTypeName || 'Unknown')
-        r.works += 1
-        r.billed += Number(a.totalAmount || 0)
-      })
-
     const net = payments - refunds
     const todayCollection = transactions
       .filter((t) => t.date === today)
       .reduce((s, t) => s + netAmount(t), 0)
+    const todayProfit = applications
+      .filter((a) => a.entryDate === today)
+      .reduce((s, a) => s + profitOf(a), 0)
 
     // ----- Outstanding balances (all time) -----
     const outstanding = applications
@@ -154,10 +168,13 @@ export default function Reports() {
       const collected = transactions
         .filter((t) => (t.date || '').startsWith(key))
         .reduce((s, t) => s + netAmount(t), 0)
+      const profit = applications
+        .filter((a) => (a.entryDate || '').startsWith(key))
+        .reduce((s, a) => s + profitOf(a), 0)
       const spent = expenses
         .filter((e) => (e.date || '').startsWith(key))
         .reduce((s, e) => s + Number(e.amount || 0), 0)
-      return { key, label: format(d, 'MMM yyyy'), collected, spent, profit: collected - spent }
+      return { key, label: format(d, 'MMM yyyy'), collected, profit, spent, overall: profit - spent }
     })
 
     // rows used for the CSV download
@@ -172,11 +189,13 @@ export default function Reports() {
     ])
 
     return {
-      payments, refunds, net, expenseTotal, profit: net - expenseTotal,
-      todayCollection, outstanding, outstandingTotal, clientRows, months,
+      payments, refunds, net, workProfit, expenseTotal,
+      overall: workProfit - expenseTotal,
+      todayCollection, todayProfit,
+      outstanding, outstandingTotal, clientRows, months,
       exp, csvRows, appById,
       days: Object.values(days).sort((a, b) => b.date.localeCompare(a.date)),
-      types: Object.values(byType).sort((a, b) => b.collected - a.collected),
+      types: Object.values(byType).sort((a, b) => b.profit - a.profit || b.collected - a.collected),
     }
   }, [clients, applications, transactions, expenses, from, to])
 
@@ -252,15 +271,18 @@ export default function Reports() {
         .filter((t) => t.clientId === historyClient.id)
         .sort((a, b) => (b.date || '').localeCompare(a.date || ''))
     : []
-  const maxMonth = Math.max(1, ...R.months.map((m) => m.collected))
+  const maxMonth = Math.max(1, ...R.months.map((m) => m.profit))
 
   const presetBtn = 'border border-slate-300 hover:bg-slate-50 rounded-lg px-3 py-1.5 text-xs'
+  const tone = (n) => (n >= 0 ? 'text-blue-600' : 'text-red-600')
 
   return (
     <div className="space-y-5 max-w-6xl">
       <div>
         <h1 className="text-2xl font-bold">Reports</h1>
-        <p className="text-sm text-slate-500">Money collected is not profit. Profit = collected money minus expenses.</p>
+        <p className="text-sm text-slate-500">
+          Collected money is not profit. Overall profit = work profit minus expenses.
+        </p>
       </div>
 
       {/* Date range */}
@@ -282,14 +304,43 @@ export default function Reports() {
         {rangeBad && <p className="text-sm text-red-600">The "From" date must be before the "To" date.</p>}
       </div>
 
-      {/* Summary */}
+      {/* Profit summary */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <Stat title="Collected in range" value={money(R.net)} hint={`${money(R.payments)} received - ${money(R.refunds)} refunded`} color="text-green-600" />
-        <Stat title="Expenses in range" value={money(R.expenseTotal)} color="text-red-600" />
-        <Stat title="Actual profit" value={money(R.profit)} hint="Collected - expenses" color={R.profit >= 0 ? 'text-blue-600' : 'text-red-600'} />
-        <Stat title="Today's collection" value={money(R.todayCollection)} />
+        <Stat
+          title="Profit from works"
+          value={money(R.workProfit)}
+          hint="Profit entered in Add Work"
+          color="text-green-600"
+        />
+        <Stat
+          title="Expenses"
+          value={money(R.expenseTotal)}
+          hint="Rent, fees, other costs"
+          color="text-red-600"
+        />
+        <Stat
+          title="Overall profit"
+          value={money(R.overall)}
+          hint="Profit - Expenses"
+          color={tone(R.overall)}
+        />
+        <Stat
+          title="Money collected"
+          value={money(R.net)}
+          hint={`${money(R.payments)} received - ${money(R.refunds)} refunded`}
+        />
       </div>
-      <Stat title="Total outstanding balance (all time)" value={money(R.outstandingTotal)} hint={`${R.outstanding.length} works have a balance to receive`} color="text-red-600" />
+
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <Stat title="Today's collection" value={money(R.todayCollection)} />
+        <Stat title="Today's work profit" value={money(R.todayProfit)} color="text-green-600" />
+        <Stat
+          title="Total outstanding balance (all time)"
+          value={money(R.outstandingTotal)}
+          hint={`${R.outstanding.length} works have a balance to receive`}
+          color="text-red-600"
+        />
+      </div>
 
       {/* Daily earnings */}
       <Section
@@ -305,32 +356,30 @@ export default function Reports() {
         }
       >
         {R.days.length === 0 ? (
-          <Empty text="No collections or expenses in this date range." />
+          <Empty text="No work, collections or expenses in this date range." />
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-sm min-w-[520px]">
+            <table className="w-full text-sm min-w-[560px]">
               <thead>
                 <tr className="text-left text-xs text-slate-500 border-b border-slate-200">
                   <th className="py-2">Date</th>
-                  <th className="text-right">Received</th>
-                  <th className="text-right">Refunds</th>
                   <th className="text-right">Collected</th>
+                  <th className="text-right">Work profit</th>
                   <th className="text-right">Expenses</th>
-                  <th className="text-right">Profit</th>
+                  <th className="text-right">Overall profit</th>
                 </tr>
               </thead>
               <tbody>
                 {R.days.map((d) => {
                   const net = d.payments - d.refunds
-                  const profit = net - d.expenses
+                  const overall = d.profit - d.expenses
                   return (
                     <tr key={d.date} className="border-b border-slate-100">
                       <td className="py-2.5">{fmtDate(d.date)}</td>
-                      <td className="text-right">{money(d.payments)}</td>
-                      <td className="text-right text-red-600">{d.refunds ? money(d.refunds) : '-'}</td>
-                      <td className="text-right font-medium text-green-600">{money(net)}</td>
+                      <td className="text-right text-slate-600">{money(net)}</td>
+                      <td className="text-right font-medium text-green-600">{money(d.profit)}</td>
                       <td className="text-right text-red-600">{d.expenses ? money(d.expenses) : '-'}</td>
-                      <td className={`text-right font-semibold ${profit >= 0 ? 'text-blue-600' : 'text-red-600'}`}>{money(profit)}</td>
+                      <td className={`text-right font-semibold ${tone(overall)}`}>{money(overall)}</td>
                     </tr>
                   )
                 })}
@@ -340,17 +389,18 @@ export default function Reports() {
         )}
       </Section>
 
-      {/* Monthly collection */}
-      <Section title="Monthly collection (last 12 months)">
+      {/* Monthly */}
+      <Section title="Monthly profit (last 12 months)">
         <div className="overflow-x-auto">
-          <table className="w-full text-sm min-w-[520px]">
+          <table className="w-full text-sm min-w-[600px]">
             <thead>
               <tr className="text-left text-xs text-slate-500 border-b border-slate-200">
                 <th className="py-2">Month</th>
-                <th className="w-1/3"></th>
+                <th className="w-1/4"></th>
                 <th className="text-right">Collected</th>
+                <th className="text-right">Work profit</th>
                 <th className="text-right">Expenses</th>
-                <th className="text-right">Profit</th>
+                <th className="text-right">Overall profit</th>
               </tr>
             </thead>
             <tbody>
@@ -359,12 +409,13 @@ export default function Reports() {
                   <td className="py-2.5 whitespace-nowrap">{m.label}</td>
                   <td className="pr-3">
                     <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
-                      <div className="h-full bg-green-500" style={{ width: `${(Math.max(m.collected, 0) / maxMonth) * 100}%` }} />
+                      <div className="h-full bg-green-500" style={{ width: `${(Math.max(m.profit, 0) / maxMonth) * 100}%` }} />
                     </div>
                   </td>
-                  <td className="text-right text-green-600">{money(m.collected)}</td>
+                  <td className="text-right text-slate-600">{money(m.collected)}</td>
+                  <td className="text-right text-green-600">{money(m.profit)}</td>
                   <td className="text-right text-red-600">{money(m.spent)}</td>
-                  <td className={`text-right font-semibold ${m.profit >= 0 ? 'text-blue-600' : 'text-red-600'}`}>{money(m.profit)}</td>
+                  <td className={`text-right font-semibold ${tone(m.overall)}`}>{money(m.overall)}</td>
                 </tr>
               ))}
             </tbody>
@@ -378,13 +429,14 @@ export default function Reports() {
           <Empty text="No work or collections in this date range." />
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-sm min-w-[480px]">
+            <table className="w-full text-sm min-w-[520px]">
               <thead>
                 <tr className="text-left text-xs text-slate-500 border-b border-slate-200">
                   <th className="py-2">Work type</th>
                   <th className="text-center">New works</th>
                   <th className="text-right">Billed</th>
                   <th className="text-right">Collected</th>
+                  <th className="text-right">Profit</th>
                 </tr>
               </thead>
               <tbody>
@@ -393,7 +445,8 @@ export default function Reports() {
                     <td className="py-2.5">{t.name}</td>
                     <td className="text-center">{t.works}</td>
                     <td className="text-right">{money(t.billed)}</td>
-                    <td className="text-right font-medium text-green-600">{money(t.collected)}</td>
+                    <td className="text-right text-slate-600">{money(t.collected)}</td>
+                    <td className="text-right font-medium text-green-600">{money(t.profit)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -543,13 +596,15 @@ export default function Reports() {
         )}
       </Section>
 
+   
+
       <Modal open={expOpen} onClose={() => setExpOpen(false)} title="Add Expense">
         <form onSubmit={saveExpense} className="space-y-4" noValidate>
           <Field label="What was it for? *" error={expErrors.description}>
             <input
               value={expForm.description}
               onChange={(e) => setExpForm((p) => ({ ...p, description: e.target.value }))}
-              placeholder="Example: Government fee, stationery, rent"
+              placeholder="Example: Rent, electricity, stationery"
               className={inputCls}
               autoFocus
             />
@@ -583,4 +638,4 @@ export default function Reports() {
       </Modal>
     </div>
   )
-}   
+}

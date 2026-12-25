@@ -15,14 +15,15 @@ import { db, storage } from '../firebase'
 import Modal from '../components/Modal'
 import { Spinner, ErrorBox, Field } from '../components/Ui'
 import {
-  useLive, money, round2, paidMap, payStatus, fmtDate, todayStr, toMs,
+  useLive, money, round2, paidMap, payStatus, fmtDate, todayStr, toMs, normStatus,
   inputCls, STATUSES, METHODS, STATUS_STYLE, PAY_STYLE, FIELD_LABELS, DEFAULT_TYPES,
 } from '../utils'
 
 const blankWork = () => ({
   clientId: '', workTypeId: '', entryDate: todayStr(),
   applicationNumber: '', dob: '', webNumber: '', pinNumber: '',
-  status: 'Not Started', totalAmount: '', advance: '', method: 'Cash', notes: '', extra: {},
+  status: 'Not Started', totalAmount: '', profit: '', advance: '', method: 'Cash',
+  notes: '', extra: {},
 })
 
 const blankPay = () => ({
@@ -152,9 +153,9 @@ function DocumentsBox({ app, docs }) {
 function TypesManager({ open, onClose, types, onLoadDefaults }) {
   const [name, setName] = useState('')
   const [fields, setFields] = useState(['applicationNumber', 'webNumber'])
-  const [newCustom, setNewCustom] = useState([]) // custom fields for the new type
+  const [newCustom, setNewCustom] = useState([])
   const [newText, setNewText] = useState('')
-  const [rowText, setRowText] = useState({}) // custom field being typed per type
+  const [rowText, setRowText] = useState({})
   const [saving, setSaving] = useState(false)
 
   const toggleNew = (k) =>
@@ -209,7 +210,6 @@ function TypesManager({ open, onClose, types, onLoadDefaults }) {
     }
   }
 
-  // Owner's own field for an existing work type
   const addCustom = async (t) => {
     const label = (rowText[t.id] || '').trim()
     if (!label) return
@@ -445,7 +445,9 @@ export default function Works() {
         const total = Number(a.totalAmount || 0)
         return {
           ...a,
+          status: normStatus(a.status),
           total,
+          profit: Number(a.profit || 0),
           paid: p,
           balance: round2(total - p),
           pay: payStatus(total, p),
@@ -481,13 +483,14 @@ export default function Works() {
   }, [rows, search, fStatus, fType, fPay, fFrom, fTo])
 
   const totals = useMemo(() => {
-    let total = 0, paid = 0, balance = 0
+    let total = 0, paid = 0, balance = 0, profit = 0
     filtered.forEach((r) => {
       total += r.total
       paid += r.paid
+      profit += r.profit
       if (r.balance > 0) balance += r.balance
     })
-    return { total, paid, balance }
+    return { total, paid, balance, profit }
   }, [filtered])
 
   const setF = (k, v) => setForm((p) => ({ ...p, [k]: v }))
@@ -513,11 +516,12 @@ export default function Works() {
       dob: r.dob || '',
       webNumber: r.webNumber || '',
       pinNumber: r.pinNumber || '',
-      status: r.status || 'Not Started',
+      status: normStatus(r.status),
       totalAmount: String(r.totalAmount ?? ''),
+      profit: r.profit ? String(r.profit) : '',
       advance: '',
       method: 'Cash',
-            notes: r.notes || '',
+      notes: r.notes || '',
       extra: Object.fromEntries((r.extra || []).map((x) => [x.label, x.value])),
     })
     setErrors({})
@@ -584,6 +588,7 @@ export default function Works() {
     const errs = {}
     const client = clientById[form.clientId]
     const total = parseFloat(form.totalAmount)
+    const profit = form.profit === '' ? 0 : parseFloat(form.profit)
     const advance = form.advance === '' ? 0 : parseFloat(form.advance)
     const appNo = has('applicationNumber') ? form.applicationNumber.trim() : ''
 
@@ -591,6 +596,8 @@ export default function Works() {
     if (!formType) errs.workTypeId = 'Select the work type.'
     if (!form.entryDate) errs.entryDate = 'Select the date.'
     if (isNaN(total) || total < 0) errs.totalAmount = 'Enter the total service amount.'
+    if (isNaN(profit) || profit < 0) errs.profit = 'Enter a valid profit amount.'
+    else if (!isNaN(total) && profit > total) errs.profit = 'Profit cannot be more than the total amount.'
     if (
       appNo &&
       applications.some(
@@ -621,6 +628,7 @@ export default function Works() {
       pinNumber: has('pinNumber') ? form.pinNumber.trim() : '',
       status: form.status,
       totalAmount: round2(total),
+      profit: round2(profit),
       notes: form.notes.trim(),
       extra: (formType.customFields || [])
         .map((label) => ({ label, value: (form.extra?.[label] || '').trim() }))
@@ -776,10 +784,13 @@ export default function Works() {
   const payRow = rows.find((r) => r.id === payForm.applicationId)
 
   const formTotal = parseFloat(form.totalAmount)
+  const formProfit = parseFloat(form.profit)
   const formAdvance = parseFloat(form.advance)
+  const safeTotal = isNaN(formTotal) ? 0 : formTotal
   const previewBalance = editing
-    ? round2((isNaN(formTotal) ? 0 : formTotal) - editing.paid)
-    : round2((isNaN(formTotal) ? 0 : formTotal) - (isNaN(formAdvance) ? 0 : formAdvance))
+    ? round2(safeTotal - editing.paid)
+    : round2(safeTotal - (isNaN(formAdvance) ? 0 : formAdvance))
+  const previewCost = round2(safeTotal - (isNaN(formProfit) ? 0 : formProfit))
 
   const anyFilter = search || fStatus || fType || fPay || fFrom || fTo
 
@@ -849,9 +860,9 @@ export default function Works() {
           </select>
           <select value={fPay} onChange={(e) => setFPay(e.target.value)} className={inputCls}>
             <option value="">All payments</option>
-            <option>Paid</option>
-            <option>Balance</option>
-            <option>Unpaid</option>
+            <option value="Paid">Paid</option>
+            <option value="Partial">Balance</option>
+            <option value="Unpaid">Unpaid</option>
           </select>
           <input type="date" value={fFrom} onChange={(e) => setFFrom(e.target.value)} className={inputCls} title="From date" />
           <input type="date" value={fTo} onChange={(e) => setFTo(e.target.value)} className={inputCls} title="To date" />
@@ -867,8 +878,9 @@ export default function Works() {
         </div>
         <p className="text-xs text-slate-500">
           {filtered.length} works · Total {money(totals.total)} · Received{' '}
-          <span className="text-green-600 font-medium">{money(totals.paid)}</span> · Not Started{' '}
-          <span className="text-red-600 font-medium">{money(totals.balance)}</span>
+          <span className="text-green-600 font-medium">{money(totals.paid)}</span> · Pending{' '}
+          <span className="text-red-600 font-medium">{money(totals.balance)}</span> · Profit{' '}
+          <span className="text-blue-600 font-medium">{money(totals.profit)}</span>
         </p>
       </div>
 
@@ -908,9 +920,9 @@ export default function Works() {
                   </td>
                   <td className="px-3">
                     <select
-                      value={r.status || 'Not Started'}
+                      value={r.status}
                       onChange={(e) => changeStatus(r, e.target.value)}
-                      className={`rounded-full px-2 py-1 text-xs font-medium outline-none cursor-pointer ${STATUS_STYLE[r.status] || STATUS_STYLE.Pending}`}
+                      className={`rounded-full px-2 py-1 text-xs font-medium outline-none cursor-pointer ${STATUS_STYLE[r.status]}`}
                     >
                       {STATUSES.map((s) => <option key={s}>{s}</option>)}
                     </select>
@@ -955,7 +967,7 @@ export default function Works() {
                   {view.clientName}
                 </Link>
               </div>
-              <span className={`text-xs px-2 py-1 rounded-full ${STATUS_STYLE[view.status] || ''}`}>{view.status}</span>
+              <span className={`text-xs px-2 py-1 rounded-full ${STATUS_STYLE[view.status]}`}>{view.status}</span>
             </div>
 
             <div className="grid grid-cols-2 gap-3 mt-4">
@@ -965,12 +977,12 @@ export default function Works() {
               <Row label="PIN / reference number" value={view.pinNumber} />
               <Row label="Date of birth" value={view.dob ? fmtDate(view.dob) : ''} />
               <Row label="Notes" value={view.notes} />
-                            {(view.extra || []).map((x) => (
+              {(view.extra || []).map((x) => (
                 <Row key={x.label} label={x.label} value={x.value} />
               ))}
             </div>
 
-            <div className="grid grid-cols-3 gap-2 mt-4 text-center">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-4 text-center">
               <div className="bg-slate-50 rounded-lg p-2">
                 <p className="text-xs text-slate-500">Total</p>
                 <p className="font-bold text-sm">{money(view.total)}</p>
@@ -984,6 +996,10 @@ export default function Works() {
                 <p className={`font-bold text-sm ${view.balance > 0 ? 'text-red-600' : 'text-green-600'}`}>
                   {money(Math.max(view.balance, 0))}
                 </p>
+              </div>
+              <div className="bg-slate-50 rounded-lg p-2">
+                <p className="text-xs text-slate-500">Profit</p>
+                <p className="font-bold text-sm text-blue-600">{money(view.profit)}</p>
               </div>
             </div>
 
@@ -1117,7 +1133,8 @@ export default function Works() {
               )}
             </div>
           )}
-                    {(formType?.customFields || []).map((label) => (
+
+          {(formType?.customFields || []).map((label) => (
             <Field key={label} label={label}>
               <input
                 value={form.extra?.[label] || ''}
@@ -1129,17 +1146,27 @@ export default function Works() {
             </Field>
           ))}
 
+          <Field label="Status">
+            <select value={form.status} onChange={(e) => setF('status', e.target.value)} className={inputCls}>
+              {STATUSES.map((s) => <option key={s}>{s}</option>)}
+            </select>
+          </Field>
+
           <div className="grid grid-cols-2 gap-3">
-            <Field label="Status">
-              <select value={form.status} onChange={(e) => setF('status', e.target.value)} className={inputCls}>
-                {STATUSES.map((s) => <option key={s}>{s}</option>)}
-              </select>
-            </Field>
             <Field label="Total service amount *" error={errors.totalAmount}>
               <input
                 type="number" min="0" step="0.01" inputMode="decimal"
                 value={form.totalAmount}
                 onChange={(e) => setF('totalAmount', e.target.value)}
+                className={inputCls}
+              />
+            </Field>
+            <Field label="Profit (your service charge)" error={errors.profit}>
+              <input
+                type="number" min="0" step="0.01" inputMode="decimal"
+                value={form.profit}
+                onChange={(e) => setF('profit', e.target.value)}
+                placeholder="0"
                 className={inputCls}
               />
             </Field>
@@ -1164,13 +1191,19 @@ export default function Works() {
             </div>
           )}
 
-          <div className="bg-slate-50 rounded-lg p-3 text-sm flex justify-between">
-            <span className="text-slate-500">
-              {editing ? `Already received ${money(editing.paid)}. Remaining balance` : 'Remaining balance'}
-            </span>
-            <span className={`font-bold ${previewBalance > 0 ? 'text-red-600' : 'text-green-600'}`}>
-              {money(Math.max(previewBalance, 0))}
-            </span>
+          <div className="bg-slate-50 rounded-lg p-3 text-sm space-y-1.5">
+            <div className="flex justify-between">
+              <span className="text-slate-500">Government fee / cost (total - profit)</span>
+              <span className="font-semibold">{money(Math.max(previewCost, 0))}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-500">
+                {editing ? `Already received ${money(editing.paid)}. Remaining balance` : 'Remaining balance'}
+              </span>
+              <span className={`font-bold ${previewBalance > 0 ? 'text-red-600' : 'text-green-600'}`}>
+                {money(Math.max(previewBalance, 0))}
+              </span>
+            </div>
           </div>
 
           <Field label="Notes">
@@ -1267,9 +1300,6 @@ export default function Works() {
               <select value={payForm.method} onChange={(e) => setP('method', e.target.value)} className={inputCls}>
                 {METHODS.map((m) => <option key={m}>{m}</option>)}
               </select>
-
-
-              
             </Field>
           </div>
 
