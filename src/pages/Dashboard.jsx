@@ -1,29 +1,13 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { collection, onSnapshot } from 'firebase/firestore'
 import { format, formatDistanceToNow } from 'date-fns'
 import {
   Users, IndianRupee, CalendarDays, Wallet, Clock, CheckCircle2,
-  UserPlus, FilePlus2, HandCoins, AlertCircle, TrendingUp,
+  UserPlus, FilePlus2, HandCoins, TrendingUp,
   Briefcase, ArrowDownLeft, ArrowUpRight,
 } from 'lucide-react'
-import { db } from '../firebase'
-
-const COLLECTIONS = ['clients', 'applications', 'transactions', 'expenses']
-
-const money = (n) =>
-  new Intl.NumberFormat('en-IN', {
-    style: 'currency',
-    currency: 'INR',
-    maximumFractionDigits: 2,
-  }).format(n || 0)
-
-// Payment adds money, refund removes money
-const netAmount = (t) =>
-  t.type === 'refund' ? -Number(t.amount || 0) : Number(t.amount || 0)
-
-// Convert Firestore timestamp to milliseconds (null = just saved, so use now)
-const toMs = (v) => (v && v.toMillis ? v.toMillis() : Date.now())
+import { Spinner, ErrorBox } from '../components/Ui'
+import { useLive, money, netAmount, paidMap, round2, toMs, normStatus, STATUS_STYLE } from '../utils'
 
 // Colors written in full so Tailwind can find them
 const COLORS = {
@@ -34,6 +18,8 @@ const COLORS = {
   slate: 'bg-slate-100 text-slate-600',
   violet: 'bg-violet-100 text-violet-600',
 }
+
+const STATUS_ORDER = ['Not Started', 'Processing', 'Completed', 'Printed', 'Dispatched', 'Rejected']
 
 function StatCard({ title, value, hint, icon: Icon, color }) {
   return (
@@ -62,87 +48,221 @@ function QuickAction({ to, label, icon: Icon, color }) {
   )
 }
 
-export default function Dashboard() {
-  const [data, setData] = useState({
-    clients: [], applications: [], transactions: [], expenses: [],
-  })
-  const [loaded, setLoaded] = useState({})
-  const [error, setError] = useState('')
-
-  // Live listeners: the dashboard updates by itself when data changes
+// Number that counts up smoothly when it changes
+function useCountUp(target, ms = 1000) {
+  const [val, setVal] = useState(0)
+  const fromRef = useRef(0)
   useEffect(() => {
-    const unsubs = COLLECTIONS.map((name) =>
-      onSnapshot(
-        collection(db, name),
-        (snap) => {
-          setData((prev) => ({
-            ...prev,
-            [name]: snap.docs.map((d) => ({ id: d.id, ...d.data() })),
-          }))
-          setLoaded((prev) => ({ ...prev, [name]: true }))
-        },
-        (err) => {
-          console.error(err)
-          setError(
-            err.code === 'permission-denied'
-              ? 'Permission denied. Check that the Firestore rules are published and the owner email in the rules is correct.'
-              : 'Could not load data. Check your internet and refresh the page.'
-          )
-        }
-      )
-    )
-    return () => unsubs.forEach((u) => u())
+    const from = fromRef.current
+    const start = performance.now()
+    let raf
+    const tick = (now) => {
+      const p = Math.min((now - start) / ms, 1)
+      const eased = 1 - Math.pow(1 - p, 3)
+      const v = from + (target - from) * eased
+      setVal(v)
+      fromRef.current = v
+      if (p < 1) raf = requestAnimationFrame(tick)
+    }
+    raf = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(raf)
+  }, [target, ms])
+  return val
+}
+
+/* ---------------- Funny thunder / storm banner ---------------- */
+const BOOM = ['⚡', '💰', '🔥', '😎', '🚀', '😂', '💥', '🥳']
+
+function ProfitStorm({ todayProfit, monthOverall }) {
+  const [flash, setFlash] = useState(false)
+  const [strike, setStrike] = useState(false)
+  const [bursts, setBursts] = useState([])
+  const shown = useCountUp(monthOverall)
+
+  // Random lightning every few seconds
+  useEffect(() => {
+    let t1, t2
+    const loop = () => {
+      t1 = setTimeout(() => {
+        setFlash(true)
+        t2 = setTimeout(() => setFlash(false), 700)
+        loop()
+      }, 4000 + Math.random() * 5000)
+    }
+    loop()
+    return () => { clearTimeout(t1); clearTimeout(t2) }
   }, [])
 
-  const loading = !error && COLLECTIONS.some((n) => !loaded[n])
+  // Raindrops (stable positions)
+  const drops = useMemo(
+    () => Array.from({ length: 22 }, (_, i) => ({
+      i,
+      left: Math.round(Math.random() * 100),
+      delay: Math.round(Math.random() * 1200),
+      dur: 700 + Math.round(Math.random() * 600),
+    })),
+    []
+  )
+
+  const hit = () => {
+    setStrike(true)
+    setTimeout(() => setStrike(false), 900)
+    const id = Date.now() + Math.random()
+    const items = Array.from({ length: 14 }, (_, k) => ({
+      k,
+      e: BOOM[Math.floor(Math.random() * BOOM.length)],
+      dx: Math.round((Math.random() - 0.5) * 360),
+      delay: Math.round(Math.random() * 250),
+    }))
+    setBursts((b) => [...b, { id, items }])
+    setTimeout(() => setBursts((b) => b.filter((x) => x.id !== id)), 2000)
+  }
+
+  const message =
+    todayProfit > 0
+      ? `Mass da! ${money(todayProfit)} profit today ⚡`
+      : monthOverall < 0
+        ? 'Expenses jaasthi aayiduchu this month 😅'
+        : 'No profit yet today... add some work boss 😴'
+
+  return (
+    <div
+      onClick={hit}
+      className={`relative overflow-hidden rounded-2xl text-white cursor-pointer select-none bg-gradient-to-br from-slate-800 via-indigo-900 to-slate-900 ${strike ? 'st-shake' : ''}`}
+    >
+      <style>{`
+        @keyframes st-flash { 0%,100% { opacity: 0 } 8% { opacity: .85 } 16% { opacity: .1 } 28% { opacity: .7 } 45% { opacity: 0 } }
+        @keyframes st-bolt { 0%,100% { opacity: .25; transform: scale(1) } 50% { opacity: .5; transform: scale(1.05) } }
+        @keyframes st-bolt-hit { 0%,100% { opacity: 0 } 10%,40%,70% { opacity: 1; transform: scale(1.3) } 25%,55% { opacity: .2 } }
+        @keyframes st-rain { 0% { transform: translateY(-30px); opacity: 0 } 20% { opacity: .7 } 100% { transform: translateY(200px); opacity: 0 } }
+        @keyframes st-cloud { 0%,100% { transform: translateX(0) } 50% { transform: translateX(14px) } }
+        @keyframes st-shake { 0%,100% { transform: translate(0,0) } 10% { transform: translate(-5px,2px) } 20% { transform: translate(5px,-2px) } 30% { transform: translate(-4px,-2px) } 40% { transform: translate(4px,2px) } 50% { transform: translate(-3px,1px) } 60% { transform: translate(3px,-1px) } }
+        @keyframes st-rise { 0% { opacity: 1; transform: translate(0,0) scale(.6) rotate(0) } 100% { opacity: 0; transform: translate(var(--dx), -190px) scale(1.5) rotate(360deg) } }
+        .st-flash { animation: st-flash .7s ease-out }
+        .st-bolt { animation: st-bolt 2.4s ease-in-out infinite; filter: drop-shadow(0 0 8px #facc15) }
+        .st-bolt-hit { animation: st-bolt-hit .9s ease-out; filter: drop-shadow(0 0 18px #fde047) }
+        .st-rain { position: absolute; top: 0; width: 2px; height: 14px; background: linear-gradient(#93c5fd, transparent); animation: st-rain linear infinite }
+        .st-cloud { animation: st-cloud 6s ease-in-out infinite }
+        .st-shake { animation: st-shake .6s ease }
+        .st-rise { position: absolute; bottom: 30px; left: 50%; animation: st-rise 1.8s ease-out forwards; pointer-events: none }
+        @media (prefers-reduced-motion: reduce) {
+          .st-flash, .st-bolt, .st-bolt-hit, .st-rain, .st-cloud, .st-shake, .st-rise { animation: none }
+        }
+      `}</style>
+
+      {/* Rain */}
+      {drops.map((d) => (
+        <span
+          key={d.i}
+          className="st-rain"
+          style={{ left: `${d.left}%`, animationDelay: `${d.delay}ms`, animationDuration: `${d.dur}ms` }}
+        />
+      ))}
+
+      {/* Lightning screen flash */}
+      {(flash || strike) && <div className="st-flash absolute inset-0 bg-yellow-100 pointer-events-none" />}
+
+      {/* Big bolt (flickers) */}
+      <svg
+        className={`${strike ? 'st-bolt-hit' : 'st-bolt'} absolute right-10 top-2 h-24 w-14 pointer-events-none`}
+        viewBox="0 0 24 40"
+        aria-hidden="true"
+      >
+        <polygon points="14,0 2,22 11,22 7,40 22,16 13,16" fill="#facc15" />
+      </svg>
+
+      {/* Burst emojis */}
+      {bursts.map((b) =>
+        b.items.map((it) => (
+          <span
+            key={b.id + '-' + it.k}
+            className="st-rise text-2xl"
+            style={{ '--dx': `${it.dx}px`, animationDelay: `${it.delay}ms` }}
+          >
+            {it.e}
+          </span>
+        ))
+      )}
+
+      <div className="relative p-5 sm:p-6 flex items-center gap-4">
+        <div className="st-cloud text-5xl sm:text-6xl" aria-hidden="true">⛈️</div>
+        <div className="min-w-0">
+          <p className="text-xs text-indigo-200">Overall profit this month (profit - expenses)</p>
+          <p className={`text-3xl sm:text-4xl font-extrabold truncate ${shown < 0 ? 'text-red-300' : 'text-yellow-300'}`}>
+            {money(Math.round(shown))}
+          </p>
+          <p className="text-sm text-indigo-100 mt-1">{message}</p>
+          <p className="text-[11px] text-indigo-300 mt-1">Tap the storm for thunder ⚡</p>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+export default function Dashboard() {
+  const { data, loading, error } = useLive(['clients', 'applications', 'transactions', 'expenses'])
+  const { clients, applications, transactions, expenses } = data
 
   // All numbers are calculated here from the records. Nothing is typed in by hand.
   const stats = useMemo(() => {
-    const { clients, applications, transactions, expenses } = data
     const today = format(new Date(), 'yyyy-MM-dd')
     const month = today.slice(0, 7)
 
+    // Rejected works give no profit
+    const profitOf = (a) => (a.status === 'Rejected' ? 0 : Number(a.profit || 0))
+    const paid = paidMap(transactions)
+
     let todayEarnings = 0
     let monthEarnings = 0
-    const paidByApp = {}
-
     transactions.forEach((t) => {
       const amt = netAmount(t)
       if (t.date === today) todayEarnings += amt
       if (t.date && t.date.startsWith(month)) monthEarnings += amt
-      paidByApp[t.applicationId] = (paidByApp[t.applicationId] || 0) + amt
     })
 
-    const monthExpenses = expenses
-      .filter((e) => e.date && e.date.startsWith(month))
-      .reduce((sum, e) => sum + Number(e.amount || 0), 0)
+    let todayProfit = 0, monthProfit = 0, allProfit = 0
+    applications.forEach((a) => {
+      const p = profitOf(a)
+      allProfit += p
+      if (a.entryDate === today) todayProfit += p
+      if (a.entryDate && a.entryDate.startsWith(month)) monthProfit += p
+    })
 
-    // Pending balance per application and per client
+    let todayExpenses = 0, monthExpenses = 0, allExpenses = 0
+    expenses.forEach((e) => {
+      const amt = Number(e.amount || 0)
+      allExpenses += amt
+      if (e.date === today) todayExpenses += amt
+      if (e.date && e.date.startsWith(month)) monthExpenses += amt
+    })
+
+    // Pending balance per client
     let totalPending = 0
     const pendingByClient = {}
     applications.forEach((a) => {
-      const balance = Number(a.totalAmount || 0) - (paidByApp[a.id] || 0)
+      const balance = round2(Number(a.totalAmount || 0) - (paid[a.id] || 0))
       if (balance > 0) {
         totalPending += balance
-        const key = a.clientId
-        if (!pendingByClient[key]) {
-          pendingByClient[key] = { clientId: key, name: a.clientName || 'Client', amount: 0 }
+        if (!pendingByClient[a.clientId]) {
+          pendingByClient[a.clientId] = { clientId: a.clientId, name: a.clientName || 'Client', amount: 0 }
         }
-        pendingByClient[key].amount += balance
+        pendingByClient[a.clientId].amount += balance
       }
     })
     const topPending = Object.values(pendingByClient)
       .sort((a, b) => b.amount - a.amount)
       .slice(0, 5)
 
-    const pending = applications.filter((a) => a.status === 'Not Started' || a.status === 'Pending').length
-    const processing = applications.filter((a) => a.status === 'Processing').length
-    const completed = applications.filter((a) => a.status === 'Completed').length
+    // Status counts
+    const counts = Object.fromEntries(STATUS_ORDER.map((s) => [s, 0]))
+    applications.forEach((a) => {
+      const s = normStatus(a.status)
+      counts[s] = (counts[s] || 0) + 1
+    })
 
-    // Recent activity: new clients, new work and payments mixed together
+    // Recent activity
     const clientName = {}
     clients.forEach((c) => (clientName[c.id] = c.name))
-
     const activity = [
       ...clients.map((c) => ({
         id: 'c' + c.id, kind: 'client', time: toMs(c.createdAt),
@@ -164,30 +284,22 @@ export default function Dashboard() {
       .slice(0, 8)
 
     return {
-      today, totalClients: clients.length,
-      todayEarnings, monthEarnings, monthExpenses,
-      monthProfit: monthEarnings - monthExpenses,
-      totalPending, topPending, pending, processing, completed,
-      activity, totalWorks: applications.length,
+      totalClients: clients.length,
+      totalWorks: applications.length,
+      todayEarnings, monthEarnings,
+      todayProfit, monthProfit, allProfit,
+      todayExpenses, monthExpenses, allExpenses,
+      todayOverall: todayProfit - todayExpenses,
+      monthOverall: monthProfit - monthExpenses,
+      allOverall: allProfit - allExpenses,
+      totalPending, topPending, counts,
+      pendingApps: counts['Not Started'] + counts['Processing'],
+      activity,
     }
-  }, [data])
+  }, [clients, applications, transactions, expenses])
 
-  if (error) {
-    return (
-      <div className="bg-red-50 border border-red-200 text-red-700 rounded-xl p-4 flex gap-3 max-w-xl">
-        <AlertCircle className="shrink-0" size={20} />
-        <p className="text-sm">{error}</p>
-      </div>
-    )
-  }
-
-  if (loading) {
-    return (
-      <div className="flex justify-center py-20">
-        <div className="h-10 w-10 rounded-full border-4 border-blue-200 border-t-blue-600 animate-spin" />
-      </div>
-    )
-  }
+  if (error) return <ErrorBox message={error} />
+  if (loading) return <Spinner />
 
   const activityIcon = {
     client: { icon: UserPlus, color: 'blue' },
@@ -195,16 +307,18 @@ export default function Dashboard() {
     payment: { icon: ArrowDownLeft, color: 'green' },
     refund: { icon: ArrowUpRight, color: 'red' },
   }
+  const tone = (n) => (n >= 0 ? 'text-blue-600' : 'text-red-600')
 
   return (
     <div className="space-y-6 max-w-6xl">
       {/* Heading */}
       <div>
         <h1 className="text-2xl font-bold">Dashboard</h1>
-        <p className="text-sm text-slate-500">
-          {format(new Date(), 'EEEE, d MMMM yyyy')}
-        </p>
+        <p className="text-sm text-slate-500">{format(new Date(), 'EEEE, d MMMM yyyy')}</p>
       </div>
+
+      {/* Funny thunder banner */}
+      <ProfitStorm todayProfit={stats.todayProfit} monthOverall={stats.monthOverall} />
 
       {/* Quick actions */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -219,35 +333,75 @@ export default function Dashboard() {
         <StatCard title="Today's Earnings" value={money(stats.todayEarnings)} hint="Money collected today" icon={IndianRupee} color="green" />
         <StatCard title="Monthly Earnings" value={money(stats.monthEarnings)} hint={`Collected in ${format(new Date(), 'MMMM')}`} icon={CalendarDays} color="green" />
         <StatCard title="Total Pending Balance" value={money(stats.totalPending)} hint="Still to be received" icon={Wallet} color="red" />
-        <StatCard title="Pending Applications" value={stats.pending + stats.processing} hint={`${stats.pending} pending, ${stats.processing} processing`} icon={Clock} color="amber" />
-        <StatCard title="Completed Applications" value={stats.completed} hint={`Out of ${stats.totalWorks} total works`} icon={CheckCircle2} color="slate" />
+        <StatCard
+          title="Pending Applications"
+          value={stats.pendingApps}
+          hint={`${stats.counts['Not Started']} not started, ${stats.counts.Processing} processing`}
+          icon={Clock}
+          color="amber"
+        />
+        <StatCard
+          title="Completed Applications"
+          value={stats.counts.Completed}
+          hint={`${stats.counts.Printed} printed, ${stats.counts.Dispatched} dispatched`}
+          icon={CheckCircle2}
+          color="slate"
+        />
       </div>
 
-      {/* Collection vs profit */}
+      {/* Profit */}
       <div className="bg-white rounded-xl border border-slate-200 p-4">
         <div className="flex items-center gap-2 mb-3">
           <TrendingUp size={18} className="text-blue-600" />
-          <h2 className="font-semibold">This month: collection vs profit</h2>
+          <h2 className="font-semibold">Profit: this month</h2>
         </div>
         <div className="grid grid-cols-3 gap-3 text-center">
           <div>
-            <p className="text-xs text-slate-500">Collected</p>
-            <p className="font-bold text-green-600">{money(stats.monthEarnings)}</p>
+            <p className="text-xs text-slate-500">Work profit</p>
+            <p className="font-bold text-green-600">{money(stats.monthProfit)}</p>
           </div>
           <div>
             <p className="text-xs text-slate-500">Expenses</p>
             <p className="font-bold text-red-600">{money(stats.monthExpenses)}</p>
           </div>
           <div>
-            <p className="text-xs text-slate-500">Actual profit</p>
-            <p className={`font-bold ${stats.monthProfit >= 0 ? 'text-blue-600' : 'text-red-600'}`}>
-              {money(stats.monthProfit)}
+            <p className="text-xs text-slate-500">Overall profit</p>
+            <p className={`font-bold ${tone(stats.monthOverall)}`}>{money(stats.monthOverall)}</p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 mt-4 pt-4 border-t border-slate-100 text-center">
+          <div>
+            <p className="text-xs text-slate-500">Today's overall profit</p>
+            <p className={`font-bold ${tone(stats.todayOverall)}`}>{money(stats.todayOverall)}</p>
+            <p className="text-[11px] text-slate-400">
+              {money(stats.todayProfit)} profit - {money(stats.todayExpenses)} expenses
+            </p>
+          </div>
+          <div>
+            <p className="text-xs text-slate-500">All-time overall profit</p>
+            <p className={`font-bold ${tone(stats.allOverall)}`}>{money(stats.allOverall)}</p>
+            <p className="text-[11px] text-slate-400">
+              {money(stats.allProfit)} profit - {money(stats.allExpenses)} expenses
             </p>
           </div>
         </div>
         <p className="text-xs text-slate-400 mt-3">
-          Collected money is not profit. Profit = collected money minus expenses.
+          Collected money is not profit. Overall profit = profit entered in Add Work minus expenses.
         </p>
+      </div>
+
+      {/* Status breakdown */}
+      <div className="bg-white rounded-xl border border-slate-200 p-4">
+        <h2 className="font-semibold mb-3">Work status</h2>
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+          {STATUS_ORDER.map((s) => (
+            <div key={s} className="rounded-lg border border-slate-100 p-3 text-center">
+              <p className="text-2xl font-bold">{stats.counts[s]}</p>
+              <span className={`inline-block mt-1 text-xs px-2 py-0.5 rounded-full ${STATUS_STYLE[s]}`}>{s}</span>
+            </div>
+          ))}
+        </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -255,14 +409,17 @@ export default function Dashboard() {
         <div className="bg-white rounded-xl border border-slate-200 p-4">
           <h2 className="font-semibold mb-3">Highest pending balances</h2>
           {stats.topPending.length === 0 ? (
-            <p className="text-sm text-slate-400 py-6 text-center">
-              No pending balances. Everything is paid.
-            </p>
+            <p className="text-sm text-slate-400 py-6 text-center">No pending balances. Everything is paid.</p>
           ) : (
             <ul className="divide-y divide-slate-100">
               {stats.topPending.map((p) => (
                 <li key={p.clientId} className="flex items-center justify-between py-2.5">
-                  <span className="text-sm font-medium truncate pr-3">{p.name}</span>
+                  <Link
+                    to={`/clients?client=${p.clientId}`}
+                    className="text-sm font-medium truncate pr-3 hover:text-blue-600"
+                  >
+                    {p.name}
+                  </Link>
                   <span className="text-sm font-bold text-red-600">{money(p.amount)}</span>
                 </li>
               ))}
